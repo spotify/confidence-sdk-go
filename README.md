@@ -120,6 +120,8 @@ config.DisableTelemetry = true
 confidenceSdk := c.NewConfidenceBuilder().SetAPIConfig(*config).Build()
 ```
 
+Telemetry is buffered and uploaded in batches. Call `confidenceSdk.Close()` before your application exits to flush any buffered telemetry.
+
 ## Using Confidence without OpenFeature
 
 ### Adding the dependency

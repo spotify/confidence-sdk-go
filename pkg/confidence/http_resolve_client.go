@@ -3,20 +3,25 @@ package confidence
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 	"time"
-
-	"google.golang.org/protobuf/proto"
 )
 
 type HttpResolveClient struct {
-	Client *http.Client
-	Config APIConfig
-	traces chan *ProtoLibraryTraces_ProtoTrace
+	Client            *http.Client
+	Config            APIConfig
+	TelemetryUploader TelemetryUploader
+
+	mu             sync.Mutex
+	traces         []*ProtoLibraryTraces_ProtoTrace
+	traceSizes     []int
+	bufferedBytes  int
+	envelopeBytes  int
+	pendingUploads sync.WaitGroup
 }
 
 func NewHttpResolveClient(config APIConfig) *HttpResolveClient {
@@ -24,21 +29,45 @@ func NewHttpResolveClient(config APIConfig) *HttpResolveClient {
 		Client: &http.Client{
 			Timeout: config.ResolveTimeout,
 		},
-		Config: config,
-		traces: make(chan *ProtoLibraryTraces_ProtoTrace, 1000), // Buffer size of 1000 should be sufficient
+		Config:            config,
+		TelemetryUploader: NewHttpTelemetryUploader(config, &noopLogger{}),
+		envelopeBytes:     telemetryEnvelopeBytes(config.APIKey),
 	}
 }
 
+// PullTraces removes and returns all buffered traces.
 func (client *HttpResolveClient) PullTraces() []*ProtoLibraryTraces_ProtoTrace {
-	traces := make([]*ProtoLibraryTraces_ProtoTrace, 0)
-	for {
-		select {
-		case trace := <-client.traces:
-			traces = append(traces, trace)
-		default:
-			return traces
-		}
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	return client.drainLocked()
+}
+
+func (client *HttpResolveClient) drainLocked() []*ProtoLibraryTraces_ProtoTrace {
+	traces := client.traces
+	client.traces = nil
+	client.traceSizes = nil
+	client.bufferedBytes = 0
+	if traces == nil {
+		return []*ProtoLibraryTraces_ProtoTrace{}
 	}
+	return traces
+}
+
+func (client *HttpResolveClient) uploadAsync(traces []*ProtoLibraryTraces_ProtoTrace) {
+	if len(traces) == 0 {
+		return
+	}
+	client.pendingUploads.Add(1)
+	go func() {
+		defer client.pendingUploads.Done()
+		client.TelemetryUploader.upload(context.Background(), newMonitoring(traces))
+	}()
+}
+
+// Close uploads any buffered telemetry and waits for in-flight uploads.
+func (client *HttpResolveClient) Close() {
+	client.uploadAsync(client.PullTraces())
+	client.pendingUploads.Wait()
 }
 
 func parseErrorMessage(body io.ReadCloser) string {
@@ -56,8 +85,7 @@ func (client *HttpResolveClient) appendTrace(startTime time.Time, status ProtoLi
 	if client.Config.DisableTelemetry {
 		return
 	}
-	select {
-	case client.traces <- &ProtoLibraryTraces_ProtoTrace{
+	trace := &ProtoLibraryTraces_ProtoTrace{
 		Id: ProtoLibraryTraces_PROTO_TRACE_ID_RESOLVE_LATENCY,
 		Trace: &ProtoLibraryTraces_ProtoTrace_RequestTrace{
 			RequestTrace: &ProtoLibraryTraces_ProtoTrace_ProtoRequestTrace{
@@ -65,35 +93,23 @@ func (client *HttpResolveClient) appendTrace(startTime time.Time, status ProtoLi
 				Status:              status,
 			},
 		},
-	}:
-	default:
-		// Channel is full, drop the trace
 	}
-}
+	size := traceJSONBytes(trace)
 
-func (client *HttpResolveClient) addTelemetryHeader(req *http.Request) {
-	if client.Config.DisableTelemetry {
-		// Clear any existing traces when telemetry is disabled
-		client.PullTraces()
-		return
+	client.mu.Lock()
+	defer client.mu.Unlock()
+	// Flush before the trace that would cross the cap, so a batch overshoots by at most one trace.
+	if len(client.traces) > 0 && client.envelopeBytes+client.bufferedBytes+size > telemetryMaxBytes {
+		client.uploadAsync(client.drainLocked())
 	}
-
-	traces := client.PullTraces()
-	monitoring := &ProtoMonitoring{
-		Platform: ProtoPlatform_PROTO_PLATFORM_GO,
-		LibraryTraces: []*ProtoLibraryTraces{
-			{
-				Library:        ProtoLibraryTraces_PROTO_LIBRARY_CONFIDENCE,
-				LibraryVersion: SDK_VERSION,
-				Traces:         traces,
-			},
-		},
-	}
-
-	monitoringBytes, err := proto.Marshal(monitoring)
-	if err == nil {
-		monitoringBase64 := base64.StdEncoding.EncodeToString(monitoringBytes)
-		req.Header.Set("X-CONFIDENCE-TELEMETRY", monitoringBase64)
+	client.traces = append(client.traces, trace)
+	client.traceSizes = append(client.traceSizes, size)
+	client.bufferedBytes += size
+	// Drop oldest if still over the cap.
+	for len(client.traces) > 1 && client.envelopeBytes+client.bufferedBytes > telemetryMaxBytes {
+		client.bufferedBytes -= client.traceSizes[0]
+		client.traces = client.traces[1:]
+		client.traceSizes = client.traceSizes[1:]
 	}
 }
 
@@ -110,8 +126,6 @@ func (client *HttpResolveClient) SendResolveRequest(ctx context.Context,
 	if err != nil {
 		return ResolveResponse{}, err
 	}
-
-	client.addTelemetryHeader(req)
 
 	startTime := time.Now()
 	resp, err := client.Client.Do(req)
