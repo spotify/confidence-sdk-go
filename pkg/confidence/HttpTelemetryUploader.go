@@ -11,7 +11,7 @@ import (
 )
 
 // Backend limit for a single telemetry upload, measured in uploaded JSON bytes.
-const telemetryMaxBytes = 768 * 1024
+const telemetryMaxBytes = 256 * 1024
 
 type TelemetryUploader interface {
 	upload(ctx context.Context, monitoring *ProtoMonitoring)
