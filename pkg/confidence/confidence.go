@@ -75,7 +75,9 @@ func (e ConfidenceBuilder) SetResolveClient(client ResolveClient) ConfidenceBuil
 
 func (e ConfidenceBuilder) Build() Confidence {
 	if e.confidence.ResolveClient == nil {
-		e.confidence.ResolveClient = NewHttpResolveClient(e.confidence.Config)
+		client := NewHttpResolveClient(e.confidence.Config)
+		client.TelemetryUploader = NewHttpTelemetryUploader(e.confidence.Config, e.confidence.Logger)
+		e.confidence.ResolveClient = client
 	}
 	if e.confidence.EventUploader == nil {
 		e.confidence.EventUploader = NewHttpEventUploader(e.confidence.Config, e.confidence.Logger)
@@ -91,6 +93,13 @@ func NewConfidenceBuilder() ConfidenceBuilder {
 		confidence: Confidence{
 			Logger: &noopLogger{},
 		},
+	}
+}
+
+// Close flushes buffered telemetry. Call it before the application exits.
+func (e Confidence) Close() {
+	if closer, ok := e.ResolveClient.(interface{ Close() }); ok {
+		closer.Close()
 	}
 }
 
