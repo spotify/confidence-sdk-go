@@ -145,6 +145,7 @@ func (e Confidence) WithContext(context map[string]interface{}) Confidence {
 
 	return Confidence{
 		parent:        &e,
+		EventUploader: e.EventUploader,
 		contextMap:    newMap,
 		Config:        e.Config,
 		ResolveClient: e.ResolveClient,
