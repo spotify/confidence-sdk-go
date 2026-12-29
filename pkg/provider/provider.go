@@ -108,12 +108,15 @@ func toOFResolutionError(code c.ErrorCode, message string) openfeature.Resolutio
 }
 
 func processTargetingKey(evalCtx openfeature.FlattenedContext) openfeature.FlattenedContext {
-	newEvalContext := openfeature.FlattenedContext{}
-	newEvalContext = evalCtx
+	newEvalContext := make(openfeature.FlattenedContext, len(evalCtx))
+	for k, v := range evalCtx {
+		if k != "targetingKey" {
+			newEvalContext[k] = v
+		}
+	}
 	if targetingKey, exists := evalCtx["targetingKey"]; exists {
 		newEvalContext["targeting_key"] = targetingKey
 	}
-	delete(newEvalContext, "targetingKey")
 	return newEvalContext
 }
 

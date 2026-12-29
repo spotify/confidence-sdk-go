@@ -295,3 +295,17 @@ func emptyResponse() confidence.ResolveResponse {
 	_ = decoder.Decode(&result)
 	return result
 }
+
+func TestProcessTargetingKeyDoesNotMutateInput(t *testing.T) {
+	input := openfeature.FlattenedContext{"targetingKey": "user1", "country": "SE"}
+	out := processTargetingKey(input)
+
+	assert.Equal(t, "user1", out["targeting_key"])
+	assert.Equal(t, "SE", out["country"])
+	_, hasOldKey := out["targetingKey"]
+	assert.False(t, hasOldKey)
+
+	assert.Equal(t, "user1", input["targetingKey"])
+	_, leaked := input["targeting_key"]
+	assert.False(t, leaked)
+}
