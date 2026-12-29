@@ -39,6 +39,18 @@ func TestContextExistsInPayload(t *testing.T) {
 	wg.Wait()
 }
 
+func TestTrackOnWithContextChildPreservesUploader(t *testing.T) {
+	eventUploader := MockEventUploader{
+		expectedContext: map[string]interface{}{"hello": "hey", "child": "val"},
+		TestingT:        t,
+	}
+	client := createConfidenceWithUploader(t, templateResponse(), eventUploader)
+	client.PutContext("hello", "hey")
+	child := client.WithContext(map[string]interface{}{"child": "val"})
+	wg := child.Track(context.Background(), "test", map[string]interface{}{})
+	wg.Wait()
+}
+
 func TestContextExistsInDataAndPanic(t *testing.T) {
 	eventUploader := MockEventUploader{
 		expectedContext: map[string]interface{}{"hello": "hey"},
